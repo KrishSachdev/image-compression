@@ -269,6 +269,10 @@
       box,
       output,
       editor,
+      changed: () => {
+        const b = box();
+        return Boolean(item && b && (turn || flip || b.w !== work.width || b.h !== work.height));
+      },
     };
   }
 

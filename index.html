@@ -3,77 +3,38 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Compress Lab</title>
+    <title>Media Toolbox</title>
     <meta
       name="description"
-      content="Private, in-browser image compression studio and toolbox. Compress, convert, make PDFs, split and edit images without uploading them anywhere."
+      content="Private, in-browser media toolbox. Compress, convert, edit, add effects and make timelapses without uploading anything."
     />
-    <meta name="theme-color" content="#f5f8f6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0d1412" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#1c1c1e" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="icons/icon-192.png" type="image/png" />
     <link rel="apple-touch-icon" href="icons/icon-192.png" />
     <link rel="stylesheet" href="styles.css" />
-    <script>
-      /* Prevent flash of wrong theme before app.js loads */
-      (function(){
-        var t=null;
-        try{t=localStorage.getItem('cl-theme');}catch(e){}
-        if(t==='dark'||(!t&&matchMedia('(prefers-color-scheme:dark)').matches))
-          document.documentElement.setAttribute('data-theme','dark');
-      })();
-    </script>
   </head>
   <body>
+    <nav class="rail" id="rail" aria-label="Tool groups"></nav>
+    <div class="shell">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <span></span>
-          <span></span>
-          <span></span>
-        </div>
-        <div>
-          <p class="eyebrow">Image compression studio</p>
-          <h1>Compress Lab</h1>
-        </div>
-      </div>
+      <h1 class="sr-only">Media Toolbox</h1>
+      <button class="find-button" id="findButton" type="button">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span>Search tools and effects</span>
+        <kbd>Ctrl K</kbd>
+      </button>
       <div class="topbar-end">
+        <div class="top-offers" id="topOffers"></div>
         <div class="topbar-stats" aria-live="polite">
-          <span id="headerFormat">No image loaded</span>
-          <strong id="headerSaving">Ready</strong>
+          <span id="headerFormat"></span>
+          <strong id="headerSaving"></strong>
         </div>
-        <button
-          class="ghost-button theme-toggle"
-          id="darkToggle"
-          type="button"
-          aria-label="Toggle dark mode"
-        >
-          <!-- Moon: visible in light mode -->
-          <svg class="icon-moon" xmlns="http://www.w3.org/2000/svg" width="18" height="18"
-               viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
-          <!-- Sun: visible in dark mode -->
-          <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" width="18" height="18"
-               viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="5"/>
-            <line x1="12" y1="1"  x2="12" y2="3"/>
-            <line x1="12" y1="21" x2="12" y2="23"/>
-            <line x1="4.22"  y1="4.22"  x2="5.64"  y2="5.64"/>
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
-            <line x1="1"  y1="12" x2="3"  y2="12"/>
-            <line x1="21" y1="12" x2="23" y2="12"/>
-            <line x1="4.22"  y1="19.78" x2="5.64"  y2="18.36"/>
-            <line x1="18.36" y1="5.64"  x2="19.78" y2="4.22"/>
-          </svg>
-        </button>
       </div>
     </header>
-
-    <!-- Tool bar: filled in by js/toolkit.js from the tool registry. -->
-    <nav class="tool-nav" id="toolNav" aria-label="Tools"></nav>
+    <div class="shell-body">
+    <nav class="tool-panel" id="toolPanel" aria-label="Tools in this group" hidden></nav>
+    <div class="shell-views">
 
     <main class="workspace" id="view-compress" aria-label="Compress and convert">
       <section class="panel input-panel" aria-labelledby="inputTitle">
@@ -95,7 +56,6 @@
 
         <label class="dropzone" id="dropzone" for="fileInput">
           <input id="fileInput" type="file" accept="image/*" multiple />
-          <canvas id="idleCanvas" width="520" height="320" aria-hidden="true"></canvas>
           <img id="sourceThumb" alt="Uploaded source preview" />
           <span class="drop-title">Drop images here</span>
           <span class="drop-subtitle">PNG, JPEG, WebP, AVIF, GIF, or SVG — one file or a whole batch. You can also paste with Ctrl+V.</span>
@@ -534,8 +494,6 @@
 
         <div class="compare-box" id="compareBox">
           <div class="empty-result" id="emptyResult">
-            <strong>Output preview</strong>
-            <span>The compressed image appears here.</span>
           </div>
           <div class="compare-viewport" id="compareViewport">
             <div class="compare-pane" id="beforePane">
@@ -566,7 +524,7 @@
           <span class="compare-label compare-label-right">Compressed</span>
         </div>
 
-        <div class="result-status" id="resultStatus" aria-live="polite">Choose an image to begin.</div>
+        <div class="result-status" id="resultStatus" aria-live="polite"></div>
 
         <div class="metric-grid">
           <div>
@@ -642,6 +600,9 @@
 
     <!-- Every other tool's <main> is built here the first time it is opened. -->
     <div id="toolViews"></div>
+    </div>
+    </div>
+    </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -656,6 +617,16 @@
     <script src="js/meta.js" defer></script>
     <script src="js/pdf.js" defer></script>
     <script src="js/toolkit.js" defer></script>
+    <script src="js/lazy.js" defer></script>
+    <script src="js/mp4.js" defer></script>
+    <script src="js/fx.js" defer></script>
+    <script src="js/fx-looks.js" defer></script>
+    <script src="js/fx-retro.js" defer></script>
+    <script src="js/fx-lines.js" defer></script>
+    <script src="js/fx-glitch.js" defer></script>
+    <script src="js/person.js" defer></script>
+    <script src="js/depth.js" defer></script>
+    <script src="js/cutout.js" defer></script>
     <script src="js/tools/pdf.js" defer></script>
     <script src="js/tools/split.js" defer></script>
     <script src="js/editor.js" defer></script>
@@ -664,12 +635,16 @@
     <script src="js/tools/resize.js" defer></script>
     <script src="js/tools/convert.js" defer></script>
     <script src="js/tools/pdfimages.js" defer></script>
+    <script src="js/tools/effects.js" defer></script>
+    <script src="js/tools/dots.js" defer></script>
     <script src="js/tools/crop.js" defer></script>
     <script src="js/tools/adjust.js" defer></script>
     <script src="js/tools/stitch.js" defer></script>
     <script src="js/tools/collage.js" defer></script>
     <script src="js/gif.js" defer></script>
+    <script src="js/webp.js" defer></script>
     <script src="js/tools/gif.js" defer></script>
+    <script src="js/tools/timelapse.js" defer></script>
     <script src="js/tools/frame.js" defer></script>
     <script src="js/tools/watermark.js" defer></script>
     <script src="js/tools/bgremove.js" defer></script>
@@ -678,5 +653,6 @@
     <script src="js/tools/palette.js" defer></script>
     <script src="js/qr.js" defer></script>
     <script src="js/tools/qr.js" defer></script>
+    <script src="js/finder.js" defer></script>
   </body>
 </html>

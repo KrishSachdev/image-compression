@@ -229,6 +229,9 @@
       T.releaseItem(item);
       item = next;
       format.setSource(item.file.type);
+      // A new photo starts clean: an edit carried over must not apply twice.
+      filter.set("none");
+      Object.values(sliders).forEach((input) => (input.value = 0));
       setSplit(50);
       refresh();
     }
@@ -291,7 +294,13 @@
 
     setSplit(50);
     refresh();
-    return { addFiles, output, settings, makeAdjuster };
+    return {
+      addFiles,
+      output,
+      settings,
+      makeAdjuster,
+      changed: () => Boolean(item) && (filter.value() !== "none" || Object.values(sliders).some((input) => Number(input.value) !== 0)),
+    };
   }
 
   T.register({

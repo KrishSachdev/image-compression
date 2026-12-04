@@ -215,9 +215,9 @@
         const cy = t.y + t.h / 2;
         ctx.beginPath();
         ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(15, 118, 110, 0.92)";
+        ctx.fillStyle = "rgba(232, 162, 74, 0.94)";
         ctx.fill();
-        ctx.fillStyle = "#ffffff";
+        ctx.fillStyle = "#22170a";
         ctx.fillText(String(t.n), cx, cy + radius * 0.05);
       }
     }

@@ -58,7 +58,6 @@
     history: [],
     processing: false,
     debounce: 0,
-    animFrameId: 0,
   };
 
   CL.activeItem = () =>

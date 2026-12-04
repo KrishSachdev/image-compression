@@ -1,0 +1,8 @@
+ONNX Runtime Web 1.20.1. Copyright Microsoft Corporation. MIT License:
+https://github.com/microsoft/onnxruntime/blob/main/LICENSE
+Depth Anything V2 Small (onnx-community/depth-anything-v2-small, model_q4f16.onnx).
+Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+The binary files are stored here as base64 parts so they load from a plain script tag.
+IS-Net general use (DIS, by Xuebin Qin et al., github.com/xuebinqin/DIS), file isnet-general-use.onnx
+as published by rembg, weights shrunk to 8-bit (cutout-*.js). The DIS repository is under the
+Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0

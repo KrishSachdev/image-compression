@@ -89,7 +89,7 @@
     const kids = pages.map((_, i) => `${pageId(i)} 0 R`).join(" ");
     object(1, "<< /Type /Catalog /Pages 2 0 R >>");
     object(2, `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
-    const info = [`/Producer (Compress Lab)`, `/CreationDate (${pdfDate()})`];
+    const info = [`/Producer (Media Toolbox)`, `/CreationDate (${pdfDate()})`];
     if (title) info.push(`/Title ${pdfString(title)}`);
     if (author) info.push(`/Author ${pdfString(author)}`);
     object(3, `<< ${info.join(" ")} >>`);

@@ -246,7 +246,7 @@
     });
 
     refresh();
-    return { addFiles, onShow: () => item && stage.fit(), editor, output };
+    return { addFiles, onShow: () => item && stage.fit(), editor, output, changed: () => Boolean(item) && editor.rects.length > 0 };
   }
 
   T.register({

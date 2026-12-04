@@ -64,26 +64,29 @@
 
   function show(id) {
     const def = byId.get(id) || byId.get("tools");
+    const leaving = byId.get(current);
     const view = ensureView(def);
     if (current && current !== def.id) window.scrollTo(0, 0);
     current = def.id;
     document.body.dataset.view = def.id;
+    renderOffers();
     registry.forEach((other) => {
       if (other.view) other.view.hidden = other !== def;
     });
-    document.querySelectorAll(".tool-tab").forEach((tab) => {
-      if (tab.dataset.tool === def.id) {
-        tab.setAttribute("aria-current", "page");
-        // Keep the active tab visible in the scrolling bar on phones.
-        tab.scrollIntoView({ block: "nearest", inline: "nearest" });
-      } else tab.removeAttribute("aria-current");
-    });
-    document.title = def.id === "tools" ? "Compress Lab" : `${def.name} · Compress Lab`;
+    syncNav(def);
+    document.title = def.id === "tools" ? "Media Toolbox" : `${def.name} · Media Toolbox`;
     def.api?.onShow?.();
+    if (leaving && leaving !== def && leaving.api?.changed?.() && held?.files.length === 1) carryEdits(leaving);
+    else deliverHeld(def);
     return view;
   }
 
   function routeFromHash() {
+    const link = readLink();
+    if (link) {
+      openLink(link);
+      return;
+    }
     const id = decodeURIComponent(location.hash.replace(/^#/, ""));
     // No hash (a fresh start) opens All tools: the app has many tools now.
     show(byId.has(id) ? id : "tools");
@@ -97,34 +100,233 @@
 
   T.current = () => current;
 
+  // ── Photos passed in the link ────────────────────────────────────
+  // Format (see PHOTO_HANDOFF.md): #open=<tool>&photo=<path>&photo=<path>
+  // Only paths on this page's own address are fetched; nothing is ever sent.
+  const MAX_LINK_PHOTOS = 500;
+  let held = null; // { files, delivered: Set of tool ids }
+  let batch = null; // the last several photos added, for "Make timelapse"
+
+  function readLink() {
+    const raw = location.hash.slice(1);
+    if (!/(^|&)photo=/.test(raw)) return null;
+    const query = new URLSearchParams(raw);
+    return { tool: query.get("open"), photos: query.getAll("photo") };
+  }
+
+  // The full URL for a path, or null if it isn't on this page's address.
+  T.safePhotoUrl = function (path) {
+    try {
+      const url = new URL(path, location.href);
+      if (!/^https?:$/.test(url.protocol) || url.origin !== location.origin || url.username || url.password) return null;
+      return url;
+    } catch {
+      return null;
+    }
+  };
+
+  function photoName(response, url, index) {
+    const header = response.headers.get("content-disposition") || "";
+    const named = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header);
+    if (named) return decodeURIComponent(named[1]);
+    const last = decodeURIComponent(url.pathname.split("/").pop() || "");
+    if (/\.[a-z0-9]{2,5}$/i.test(last)) return last;
+    return `photo-${index + 1}.${(response.headers.get("content-type") || "image/jpeg").split("/")[1]?.split(";")[0] || "jpg"}`;
+  }
+
+  async function fetchPhoto(url, index) {
+    const response = await fetch(url, { credentials: "same-origin", redirect: "error" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    if (!blob.type.startsWith("image/")) throw new Error("not an image");
+    return new File([blob], photoName(response, url, index), { type: blob.type });
+  }
+
+  async function openLink({ tool, photos }) {
+    const target = byId.has(tool) ? tool : "tools";
+    history.replaceState(null, "", `${location.pathname}${location.search}#${target}`);
+    show(target);
+    const urls = photos.slice(0, MAX_LINK_PHOTOS).map(T.safePhotoUrl);
+    const allowed = urls.filter(Boolean);
+    const refused = photos.length - allowed.length;
+    const files = new Array(allowed.length);
+    let failed = 0;
+    let next = 0;
+    if (allowed.length > 1) CL.toast(`Loading ${allowed.length} photos…`);
+    const worker = async () => {
+      while (next < allowed.length) {
+        const index = next;
+        next += 1;
+        try {
+          files[index] = await fetchPhoto(allowed[index], index);
+        } catch (error) {
+          failed += 1;
+          console.warn("Photo not loaded:", allowed[index].href, error);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    const loaded = files.filter(Boolean);
+    if (refused || failed) {
+      const parts = [];
+      if (refused) parts.push(`${refused} refused (not on this address)`);
+      if (failed) parts.push(`${failed} could not be loaded`);
+      CL.toast(`Photos in the link: ${parts.join(", ")}.`, 7000);
+    }
+    if (!loaded.length) return;
+    held = { files: loaded, delivered: new Set() };
+    batch = loaded.length > 1 ? loaded : null;
+    renderOffers();
+    deliverHeld(byId.get(current));
+  }
+
+  // The open photo follows you: a tool gets it the first time it's opened
+  // after that photo arrived, replacing whatever older photo it was showing.
+  function deliverHeld(def) {
+    if (!held || !def || def.hub || def.id === "pdfimages" || held.delivered.has(def.id) || !def.api?.addFiles) return;
+    held.delivered.add(def.id);
+    const clear = def.id === "compress" ? "#resetButton:not(:disabled)" : '[data-act="clear"]:not(:disabled)';
+    (def.id === "compress" ? document : def.view).querySelector(clear)?.click();
+    def.api.addFiles(held.files);
+  }
+
+  // Leaving a tool with unsaved edits: the edited photo is what moves on, so a
+  // crop is still there in Adjust. A newer switch of tool simply wins.
+  let carrying = 0;
+  async function carryEdits(from) {
+    const ticket = (carrying += 1);
+    const out = await from.api.output();
+    if (ticket !== carrying) return;
+    if (out) {
+      const file = new File([out.blob], out.name, { type: out.blob.type });
+      held = { files: [file], delivered: new Set() };
+    }
+    deliverHeld(byId.get(current));
+  }
+
+  // Clear pressed by hand: the photo is finished with, everywhere.
+  document.addEventListener("click", (event) => {
+    if (event.isTrusted && event.target.closest?.('[data-act="clear"], #resetButton')) {
+      held = null;
+      batch = null;
+      renderOffers();
+    }
+  }, true);
+
+  // The small buttons in the header: photos waiting, and "Make timelapse".
+  function renderOffers() {
+    const box = document.querySelector("#topOffers");
+    if (!box) return;
+    box.textContent = "";
+    const strip = document.querySelector('[data-role="drop"]');
+    if (strip) {
+      const count = held?.files.length || 0;
+      strip.classList.toggle("is-ready", count > 0);
+      strip.querySelector("span").textContent = count
+        ? `${count} ${count === 1 ? "photo" : "photos"} ready. Pick a tool.`
+        : "Drop photos here, or click to choose";
+    }
+    if (batch && batch.length > 1 && current !== "timelapse") {
+      const button = T.el(`<button type="button" class="ghost-button top-offer">Make timelapse (${batch.length})</button>`);
+      button.addEventListener("click", () => {
+        const files = batch;
+        batch = null;
+        T.show("timelapse");
+        setTimeout(() => {
+          if (!held?.delivered.has("timelapse")) byId.get("timelapse").api.addFiles(files);
+          renderOffers();
+        });
+      });
+      box.appendChild(button);
+    }
+  }
+
+  // Photos dropped on Home wait here until a tool is picked.
+  T.holdFiles = function (fileList) {
+    const files = T.imageFiles(fileList);
+    if (!files.length) {
+      CL.toast("Please choose an image file.");
+      return;
+    }
+    held = { files, delivered: new Set() };
+    batch = files.length > 1 ? files : null;
+    renderOffers();
+  };
+
+  // Tools and Compress call this whenever photos arrive. New photos become
+  // the open photos; the ones already moving between tools are left alone.
+  T.noteBatch = function (fileList) {
+    const files = Array.from(fileList || []).filter((file) => file.type.startsWith("image/"));
+    if (!files.length || (held && files.every((file) => held.files.includes(file)))) return;
+    held = { files, delivered: new Set([current]) };
+    batch = files.length > 1 ? files : null;
+    renderOffers();
+  };
+
+  // ── Small files kept on this device (IndexedDB) ──────────────────
+  function keptStore(mode, work) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open("media-toolbox", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("kept");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const store = open.result.transaction("kept", mode).objectStore("kept");
+        const request = work(store);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      };
+    });
+  }
+  T.kept = {
+    get: (key) => keptStore("readonly", (store) => store.get(key)).catch(() => null),
+    set: (key, value) => keptStore("readwrite", (store) => store.put(value, key)).catch(() => null),
+    remove: (key) => keptStore("readwrite", (store) => store.delete(key)).catch(() => null),
+  };
+
   // A tool's public functions (used by tests and for chaining tools).
   T.api = (id) => byId.get(id)?.api || null;
 
   // Files from paste or a drop anywhere on the page go to the open tool.
   T.routeFiles = function (files) {
     const def = byId.get(current);
-    if (!def || def.id === "compress" || def.id === "tools") {
-      if (def?.id === "tools") T.show("compress");
+    if (def?.id === "tools") {
+      T.holdFiles(files);
+      return;
+    }
+    if (!def || def.id === "compress") {
       CL.batch.addFiles(files);
       return;
     }
-    def.api?.addFiles?.(files);
+    // dropFiles: the tool treats these as fresh from the person (Watermark's
+    // auto-save runs only then, not for a photo following from another tool).
+    (def.api?.dropFiles || def.api?.addFiles)?.(files);
   };
 
-  // ── Hub ("All tools") and tool bar ───────────────────────────────
-  // Tools are grouped (by `group` in their definition) so the bar and the
-  // grid stay tidy as the toolbox grows. Inside a group, script order wins.
+  // ── Rail, tool list and Home ─────────────────────────────────────
+  // A few groups down the left. Opening one lists only its tools, so the
+  // page never shows everything at once. Inside a group, script order wins.
   const GROUPS = [
     { id: "hub", label: "" },
     { id: "optimise", label: "Shrink & convert" },
     { id: "combine", label: "Combine & split" },
+    { id: "effects", label: "Effects" },
     { id: "edit", label: "Edit" },
     { id: "privacy", label: "Privacy" },
     { id: "colour", label: "Colour" },
     { id: "make", label: "Make" },
   ];
+  const RAIL = [
+    { id: "home", label: "Home", title: "", groups: ["hub"], icon: '<path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/>' },
+    { id: "shrink", label: "Shrink", title: "Shrink & convert", groups: ["optimise"], icon: '<path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/>' },
+    { id: "combine", label: "Combine", title: "Combine & split", groups: ["combine"], icon: '<rect x="3" y="3" width="7" height="18" rx="1.5"/><rect x="14" y="3" width="7" height="18" rx="1.5"/>' },
+    { id: "edit", label: "Edit", title: "Edit", groups: ["edit"], icon: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>' },
+    { id: "effects", label: "Effects", title: "", groups: ["effects"], icon: '<path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="m6 6 2.5 2.5"/><path d="m15.5 15.5 2.5 2.5"/><path d="m18 6-2.5 2.5"/><path d="M8.5 15.5 6 18"/>' },
+    { id: "privacy", label: "Privacy", title: "Privacy", groups: ["privacy"], icon: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>' },
+    { id: "make", label: "Make", title: "Colour & make", groups: ["colour", "make"], icon: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/>' },
+  ];
+  const groupOf = (def) => (def.hub ? "hub" : def.group || "edit");
   const groupIndex = (def) => {
-    const i = GROUPS.findIndex((g) => g.id === (def.hub ? "hub" : def.group || "edit"));
+    const i = GROUPS.findIndex((g) => g.id === groupOf(def));
     return i < 0 ? GROUPS.length : i;
   };
   const ordered = () =>
@@ -132,20 +334,40 @@
       .map((def, i) => ({ def, i }))
       .sort((a, b) => groupIndex(a.def) - groupIndex(b.def) || a.i - b.i)
       .map((x) => x.def);
+  T.ordered = ordered;
 
-  function buildNav() {
-    const nav = document.querySelector("#toolNav");
-    let lastGroup = -1;
-    nav.innerHTML = ordered()
-      .map((def) => {
-        const g = groupIndex(def);
-        const sep = lastGroup >= 0 && g !== lastGroup ? '<span class="tool-sep" aria-hidden="true"></span>' : "";
-        lastGroup = g;
-        return `${sep}<a class="tool-tab" href="#${def.id}" data-tool="${def.id}">${T.icon(def.icon)}<span>${T.escape(
-          def.short || def.name,
-        )}</span></a>`;
-      })
-      .join("");
+  const railFor = (def) => RAIL.find((item) => item.groups.includes(groupOf(def))) || RAIL[0];
+  const toolsIn = (item) => ordered().filter((def) => item.groups.includes(groupOf(def)));
+  const lastUsed = new Map(); // rail item → the tool open there last
+
+  function buildRail() {
+    const rail = document.querySelector("#rail");
+    rail.innerHTML = `<a class="rail-mark" href="#tools" aria-label="Media Toolbox home"><i></i><i></i><i></i></a>${RAIL.map(
+      (item) => `<a class="rail-item" data-rail="${item.id}" href="#${item.id === "home" ? "tools" : toolsIn(item)[0]?.id}">${T.icon(item.icon, 22)}<span>${T.escape(item.label)}</span></a>`,
+    ).join("")}`;
+  }
+
+  function syncNav(def) {
+    const item = railFor(def);
+    if (item.id !== "home" && item.id !== "effects") lastUsed.set(item.id, def.id);
+    document.querySelectorAll(".rail-item").forEach((link) => {
+      const on = link.dataset.rail === item.id;
+      if (on) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+      const saved = lastUsed.get(link.dataset.rail);
+      if (saved) link.setAttribute("href", `#${saved}`);
+    });
+    const panel = document.querySelector("#toolPanel");
+    if (!panel) return;
+    const list = toolsIn(item);
+    // Home has its own list, and Effects keeps its list inside the tool.
+    panel.hidden = !item.title;
+    document.body.dataset.panel = item.title ? "on" : "off";
+    if (!item.title) return;
+    panel.innerHTML = `<h2>${T.escape(item.title)}</h2>${list
+      .map((tool) => `<a class="panel-row" href="#${tool.id}"${tool.id === def.id ? ' aria-current="page"' : ""}>${T.icon(tool.icon, 17)}<span>${T.escape(tool.name)}</span></a>`)
+      .join("")}`;
+    panel.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   T.register({
@@ -155,40 +377,32 @@
     icon: T.icons.grid,
     hub: true,
     create(view) {
-      view.classList.add("hub-view");
-      const card = (def) => `
-          <li><a class="hub-card" href="#${def.id}">
-            <span class="hub-icon">${T.icon(def.icon, 22)}</span>
-            <span class="hub-text">
-              <strong>${T.escape(def.name)}</strong>
-              <small>${T.escape(def.blurb || "")}</small>
-              ${def.tags ? `<span class="hub-tags">${def.tags.map((t) => `<em>${T.escape(t)}</em>`).join("")}</span>` : ""}
-            </span>
-          </a></li>`;
+      view.classList.add("home-view");
+      const row = (def) => `<li><a class="home-row" href="#${def.id}" title="${T.escape(def.blurb || "")}">${T.icon(def.icon, 17)}<span>${T.escape(def.name)}</span></a></li>`;
       const tools = ordered().filter((def) => !def.hub);
-      // Groups sit in columns so every tool fits on one screen without
-      // scrolling; the small groups share the last column.
-      const COLUMNS = [["optimise"], ["combine"], ["edit"], ["privacy", "colour", "make"]];
-      const placed = new Set(COLUMNS.flat());
-      GROUPS.forEach((g) => g.id !== "hub" && !placed.has(g.id) && COLUMNS[COLUMNS.length - 1].push(g.id));
-      const group = (id) => {
-        const g = GROUPS.find((x) => x.id === id);
-        const inGroup = tools.filter((def) => (def.group || "edit") === id);
-        if (!g || !inGroup.length) return "";
-        return `<div class="hub-group"><h3>${T.escape(g.label)}</h3><ul class="hub-grid">${inGroup.map(card).join("")}</ul></div>`;
+      const block = (label, ids) => {
+        const list = tools.filter((def) => ids.includes(groupOf(def)));
+        return list.length ? `<div class="home-group"><h3>${T.escape(label)}</h3><ul>${list.map(row).join("")}</ul></div>` : "";
       };
-      const cards = COLUMNS.map((ids) => `<div class="hub-col">${ids.map(group).join("")}</div>`).join("");
       view.innerHTML = `
-        <section class="panel hub-panel" aria-labelledby="hubTitle">
-          <div class="panel-head">
-            <div>
-              <p class="eyebrow">Toolbox</p>
-              <h2 id="hubTitle">All tools</h2>
-            </div>
+        <div class="home-wrap">
+          <h2 class="sr-only">All tools</h2>
+          <label class="home-drop" data-role="drop">
+            <input type="file" accept="image/*" multiple aria-label="Choose photos" />
+            ${T.icon(T.icons.upload, 18)}<span>Drop photos here, or click to choose</span>
+          </label>
+          <div class="home-cols">
+            <div>${block("Shrink & convert", ["optimise"])}</div>
+            <div>${block("Combine & split", ["combine"])}</div>
+            <div>${block("Edit", ["effects", "edit"])}</div>
+            <div>${block("Privacy", ["privacy"])}${block("Colour & make", ["colour", "make"])}</div>
           </div>
-          <p class="tool-blurb">Every tool runs inside this page. Your images are never uploaded, and the app works offline once it has loaded.</p>
-          <div class="hub-groups">${cards}</div>
-        </section>`;
+        </div>`;
+      const input = view.querySelector('input[type="file"]');
+      input.addEventListener("change", () => {
+        if (input.files.length) T.holdFiles(input.files);
+        input.value = "";
+      });
       return {};
     },
   });
@@ -205,7 +419,6 @@
     create() {
       return {
         addFiles: (files) => CL.batch.addFiles(files),
-        onShow: () => CL.hooks.onCompressShown?.(),
       };
     },
   });
@@ -222,6 +435,7 @@
       CL.toast("Please choose an image file.");
       return [];
     }
+    T.noteBatch(files);
     const items = [];
     for (const file of files) {
       try {
@@ -635,13 +849,13 @@
 
   // ── Boot ─────────────────────────────────────────────────────────
   function init() {
-    buildNav();
+    buildRail();
     window.addEventListener("hashchange", routeFromHash);
 
     // On laptop/desktop screens every view fills the window below the tool
     // bar, so the page itself does not scroll (styles.css, "Fit to window").
-    // --chrome = where the views start; it changes if the tool bar wraps.
-    const navEl = document.querySelector("#toolNav");
+    // --chrome = where the views start, just under the header.
+    const navEl = document.querySelector(".topbar");
     const fitViews = () => {
       const top = navEl.getBoundingClientRect().bottom + window.scrollY;
       document.documentElement.style.setProperty("--chrome", `${Math.ceil(top + 12)}px`);
@@ -651,7 +865,6 @@
     if ("ResizeObserver" in window) {
       const ro = new ResizeObserver(fitViews);
       ro.observe(navEl);
-      ro.observe(document.querySelector(".topbar"));
     }
 
     // Dropping a file anywhere must never make the browser navigate away
@@ -675,7 +888,7 @@
     routeFromHash();
   }
 
-  CL.tools = { register: T.register, show: T.show, current: T.current, routeFiles: T.routeFiles };
+  CL.tools ={ register: T.register, show: T.show, current: T.current, routeFiles: T.routeFiles };
   CL.toolkit = T;
   document.addEventListener("DOMContentLoaded", init);
 })(window.CL = window.CL || {});

@@ -1,6 +1,8 @@
-// Remove background: tap the background to pick its colour and make it
-// see-through. Colour-based (not AI), so it suits plain backgrounds:
-// product shots, logos, signatures, scans and green screens.
+// Remove background, two ways:
+// - AI cut-out (default): the subject of any photo is found by a model on this
+//   device (js/cutout.js), and everything else becomes see-through.
+// - By colour: tap the background to pick its colour. Suits plain
+//   backgrounds: product shots, logos, signatures, scans and green screens.
 (function (CL) {
   "use strict";
 
@@ -68,15 +70,32 @@
     return alpha;
   }
 
+  // The AI mask (1024 × 1024 alpha) stretched to w × h. "edge" 0..100 turns
+  // the model's soft edge into a crisper one around the 50% line.
+  function aiAlpha(mask, w, h, edge) {
+    const c = T.canvas(w, h).getContext("2d", { willReadFrequently: true });
+    c.imageSmoothingQuality = "high";
+    c.drawImage(mask, 0, 0, w, h);
+    const src = c.getImageData(0, 0, w, h).data;
+    const k = 1 + edge * 0.15;
+    const curve = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v += 1) curve[v] = ((v / 255 - 0.5) * k + 0.5) * 255;
+    const alpha = new Uint8ClampedArray(w * h);
+    for (let i = 0; i < alpha.length; i += 1) alpha[i] = curve[src[i * 4 + 3]];
+    return alpha;
+  }
+
   // Draw `item` at w × h and apply the mask. Returns { canvas, cleared }.
-  function compose(item, w, h, picks, s) {
+  function compose(item, w, h, picks, s, mask) {
     const canvas = T.canvas(w, h);
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(item.image, 0, 0, canvas.width, canvas.height);
     const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const px = img.data;
-    const alpha = buildMask(px, canvas.width, canvas.height, picks, s);
+    const alpha = s.method === "ai"
+      ? (mask ? aiAlpha(mask, canvas.width, canvas.height, s.edge) : new Uint8ClampedArray(w * h).fill(255))
+      : buildMask(px, canvas.width, canvas.height, picks, s);
     let cleared = 0;
     for (let i = 0; i < alpha.length; i += 1) {
       const a = Math.min(px[i * 4 + 3], alpha[i]);
@@ -132,6 +151,18 @@
           <button type="button" class="ghost-button bg-mini" data-act="reset" disabled>Clear picks</button>
         </div>
       </div>`);
+    let savedMethod = "ai";
+    try {
+      if (localStorage.getItem("bg-method") === "colour") savedMethod = "colour";
+    } catch (error) {
+      // no storage: start on AI
+    }
+    const method = T.segmented("bg-method", [
+      { value: "ai", label: "AI cut-out", title: "Finds the subject of any photo (a model on this device)" },
+      { value: "colour", label: "By colour", title: "Tap a plain background to remove its colour" },
+    ], savedMethod, "How to remove the background");
+    const methodField = T.el('<div class="field"><div class="field-label"><strong>Method</strong><small>AI works on any photo; colour suits plain backgrounds</small></div></div>');
+    methodField.appendChild(method);
     const chips = picksField.querySelector('[data-slot="chips"]');
     const undoButton = picksField.querySelector('[data-act="undo"]');
     const resetButton = picksField.querySelector('[data-act="reset"]');
@@ -154,6 +185,7 @@
     };
     const tolerance = range("Tolerance", "How different a colour can be and still count as background", 25);
     const soft = range("Edge softness", "How gently the edge fades out", 35);
+    const edge = range("Edge sharpness", "How crisp the cut-out edge is", 30);
     const originalField = T.el('<label class="check-line"><input type="checkbox" /><span><strong>Show original</strong><small>Compare with the untouched picture</small></span></label>');
     const originalInput = originalField.querySelector("input");
     const format = T.segmented("bg-format", [
@@ -169,7 +201,7 @@
       onShare: () => output().then((e) => e && T.share([e], e.name)),
       onCompress: () => output().then((e) => e && T.sendToCompress([e])),
     });
-    controls.append(picksField, modeField, tolerance, soft, originalField, formatField, summary, actions);
+    controls.append(methodField, picksField, modeField, tolerance, soft, edge, originalField, formatField, summary, actions);
 
     const stage = CL.editorStage({ label: "Picture with the background removed" });
     stage.el.classList.add("bg-stage");
@@ -177,15 +209,48 @@
     stage.onFit = draw;
     const drop = T.dropzone({
       title: "Choose a picture",
-      hint: "Best for plain backgrounds: product photos, logos, signatures, scans and green screens.",
+      hint: "Any photo: the AI finds the person or object and removes the rest. Plain backgrounds can also be removed by colour.",
       onFiles: addFiles,
     });
 
     let item = null;
     let preview = null; // { canvas, cleared } at preview size
     let picks = [];
+    let mask = null; // AI mask for `item`
+    let aiStatus = ""; // what the AI is doing, or why it stopped
+    let aiRun = 0;
 
-    const settings = () => ({ mode: mode.value(), tolerance: Number(tolerance.input.value), soft: Number(soft.input.value) });
+    const settings = () => ({
+      method: method.value(),
+      mode: mode.value(),
+      tolerance: Number(tolerance.input.value),
+      soft: Number(soft.input.value),
+      edge: Number(edge.input.value),
+    });
+    const isAi = () => method.value() === "ai";
+    const hasResult = () => Boolean(item) && (isAi() ? Boolean(mask) : picks.length > 0);
+
+    async function runAi() {
+      if (!item || mask || aiStatus.startsWith("…")) return;
+      const run = (aiRun += 1);
+      const forItem = item;
+      const status = (text) => {
+        if (run !== aiRun) return;
+        aiStatus = `…${text}`;
+        summary.textContent = text;
+      };
+      status("Starting the AI…");
+      try {
+        const found = await CL.cutout.find(forItem.image, forItem.width, forItem.height, status);
+        if (run !== aiRun || forItem !== item) return;
+        mask = found;
+        aiStatus = "";
+      } catch (error) {
+        if (run !== aiRun) return;
+        aiStatus = `The AI could not run here (${error.message}). Try "By colour".`;
+      }
+      refresh();
+    }
 
     // Colour under a 0..1 position, sampled from a small copy of the source.
     let sampler = null;
@@ -212,7 +277,7 @@
     function recompute() {
       if (!item) return;
       const size = sizeFor(item, PREVIEW_MAX, WORK_MAX);
-      preview = compose(item, size.w, size.h, picks, settings());
+      preview = compose(item, size.w, size.h, picks, settings(), mask);
       stage.fit(size.w, size.h);
       draw();
     }
@@ -223,20 +288,35 @@
       clearButton.disabled = !item;
       tolerance.sync();
       soft.sync();
+      edge.sync();
+      const ai = isAi();
+      picksField.hidden = ai;
+      modeField.hidden = ai;
+      tolerance.hidden = ai;
+      soft.hidden = ai;
+      edge.hidden = !ai;
+      stage.canvas.style.cursor = ai ? "default" : "";
       chips.innerHTML = picks
         .map((p) => `<span class="bg-chip" title="rgb(${p.r}, ${p.g}, ${p.b})" style="background: rgb(${p.r}, ${p.g}, ${p.b})"></span>`)
         .join("");
       undoButton.disabled = !picks.length;
       resetButton.disabled = !picks.length;
-      actions.setEnabled(Boolean(item && picks.length), { shareable: item && T.canShare([{ blob: new Blob([], { type: "image/png" }), name: "a.png" }]) });
+      actions.setEnabled(hasResult(), { shareable: item && T.canShare([{ blob: new Blob([], { type: "image/png" }), name: "a.png" }]) });
       if (!item) {
         summary.textContent = "";
         return;
       }
       if (recalc) recompute();
       else draw();
+      const saved = `Saved as ${FORMATS[format.value()].label}.`;
+      if (ai) {
+        if (mask) summary.textContent = `${Math.round(preview.cleared * 100)}% of the picture is see-through. ${saved}`;
+        else if (aiStatus) summary.textContent = aiStatus.replace(/^…/, "");
+        else runAi();
+        return;
+      }
       summary.textContent = picks.length
-        ? `${Math.round(preview.cleared * 100)}% of the picture is see-through. Saved as ${FORMATS[format.value()].label}.`
+        ? `${Math.round(preview.cleared * 100)}% of the picture is see-through. ${saved}`
         : "Tap the background in the picture to remove it.";
     }
 
@@ -246,15 +326,18 @@
       T.releaseItem(item);
       item = next;
       sampler = null;
+      mask = null;
+      aiStatus = "";
+      aiRun += 1;
       // Start from the top-left corner colour: most plain backgrounds reach it.
       picks = [sample(0, 0)];
       refresh();
     }
 
     async function output() {
-      if (!item || !picks.length) return null;
+      if (!hasResult()) return null;
       const size = sizeFor(item, Infinity, WORK_MAX);
-      const { canvas } = compose(item, size.w, size.h, picks, settings());
+      const { canvas } = compose(item, size.w, size.h, picks, settings(), mask);
       const fmt = FORMATS[format.value()];
       try {
         const blob = await T.encode(canvas, fmt);
@@ -266,7 +349,7 @@
     }
 
     stage.canvas.addEventListener("click", (event) => {
-      if (!item) return;
+      if (!item || isAi()) return;
       const r = stage.canvas.getBoundingClientRect();
       const x = (event.clientX - r.left) / r.width;
       const y = (event.clientY - r.top) / r.height;
@@ -287,10 +370,18 @@
       if (!event.target.matches('input[type="range"]')) return;
       tolerance.sync();
       soft.sync();
+      edge.sync();
       cancelAnimationFrame(pending);
       pending = requestAnimationFrame(() => refresh());
     });
     controls.addEventListener("change", (event) => {
+      if (event.target.name === "bg-method") {
+        try {
+          localStorage.setItem("bg-method", method.value());
+        } catch (error) {
+          // not kept: fine
+        }
+      }
       if (event.target === originalInput) refresh(false);
       else if (!event.target.matches('input[type="range"]')) refresh();
     });
@@ -300,6 +391,9 @@
       item = null;
       preview = null;
       picks = [];
+      mask = null;
+      aiStatus = "";
+      aiRun += 1;
       refresh();
     });
 
@@ -308,8 +402,10 @@
       addFiles,
       onShow: () => item && stage.fit(),
       output,
+      changed: () => Boolean(item) && (isAi() ? Boolean(mask) : picks.length > 1),
       pick: (x, y) => { picks.push(sample(x, y)); refresh(); },
-      state: () => ({ picks: picks.length, cleared: preview ? preview.cleared : null }),
+      state: () => ({ method: method.value(), mask: Boolean(mask), status: aiStatus, picks: picks.length, cleared: preview ? preview.cleared : null }),
+      setMethod: (value) => { method.set(value); refresh(); },
     };
   }
 
@@ -317,7 +413,7 @@
     id: "bgremove",
     name: "Remove background",
     short: "Background",
-    blurb: "Tap a plain background to make it see-through. Best for product photos, logos, signatures and green screens.",
+    blurb: "Cut the person or object out of any photo with AI on this device, or tap a plain background to remove its colour.",
     tags: ["PNG"],
     group: "edit",
     icon: '<path d="M7 21h10"/><path d="m5 13 6-6a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-5 5H9l-4-4a2 2 0 0 1 0-3z"/>',

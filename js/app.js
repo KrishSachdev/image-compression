@@ -1,5 +1,5 @@
 // Bootstrap and orchestration: wires the DOM to the batch/compare/imageio
-// modules, owns the idle dropzone animation, presets, history, theme, and
+// modules, owns presets, history, theme, and
 // the PWA registration.
 (function (CL) {
   "use strict";
@@ -7,7 +7,6 @@
   const els = {
     fileInput: document.querySelector("#fileInput"),
     dropzone: document.querySelector("#dropzone"),
-    idleCanvas: document.querySelector("#idleCanvas"),
     sourceThumb: document.querySelector("#sourceThumb"),
     dropTitle: document.querySelector(".drop-title"),
     dropSubtitle: document.querySelector(".drop-subtitle"),
@@ -60,90 +59,7 @@
     copyButton: document.querySelector("#copyButton"),
     historyPanel: document.querySelector("#historyPanel"),
     historyList: document.querySelector("#historyList"),
-    darkToggle: document.querySelector("#darkToggle"),
   };
-
-  // ── Idle dropzone animation (the packed-grid wave) ───────────────
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-
-  function sizeIdleCanvas() {
-    const dpr = window.devicePixelRatio || 1;
-    const width = els.dropzone.clientWidth;
-    const height = els.dropzone.clientHeight;
-    if (!width || !height) return;
-    const backingW = Math.round(width * dpr);
-    const backingH = Math.round(height * dpr);
-    if (els.idleCanvas.width !== backingW || els.idleCanvas.height !== backingH) {
-      els.idleCanvas.width = backingW;
-      els.idleCanvas.height = backingH;
-    }
-  }
-
-  function drawIdleFrame() {
-    const canvas = els.idleCanvas;
-    const dpr = window.devicePixelRatio || 1;
-    const ctx = canvas.getContext("2d");
-    const width = canvas.width / dpr;
-    const height = canvas.height / dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    const dark = document.documentElement.dataset.theme === "dark";
-    ctx.fillStyle = dark ? "#172220" : "#edf3ef";
-    ctx.fillRect(0, 0, width, height);
-
-    const now = performance.now() / 900;
-    const cell = 18;
-    const colHigh = dark ? "#2dd4bf" : "#0f766e";
-    const colLow = dark ? "#f87171" : "#db5a4f";
-    const colMid = dark ? "#1c3530" : "#ffffff";
-    for (let y = -cell; y < height + cell; y += cell) {
-      for (let x = -cell; x < width + cell; x += cell) {
-        const wave = Math.sin(x * 0.026 + y * 0.018 + now);
-        const packed = Math.max(4, Math.round(cell - (wave + 1) * 5));
-        ctx.fillStyle = wave > 0.45 ? colHigh : wave < -0.45 ? colLow : colMid;
-        ctx.globalAlpha = wave > 0.45 || wave < -0.45 ? 0.18 : 0.78;
-        ctx.fillRect(x + (cell - packed) / 2, y + (cell - packed) / 2, packed, packed);
-      }
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function drawIdleCanvas() {
-    // Stop loop once an image is loaded or another tool is open;
-    // renderEmpty() / onCompressShown restart it.
-    const otherTool = document.body.dataset.view && document.body.dataset.view !== "compress";
-    if (els.dropzone.classList.contains("has-image") || otherTool) {
-      CL.state.animFrameId = 0;
-      return;
-    }
-    // Skip actual draw while tab is hidden to save CPU.
-    if (document.visibilityState !== "hidden") {
-      sizeIdleCanvas();
-      drawIdleFrame();
-    }
-    // Reduced motion keeps the visual but freezes it on one frame.
-    if (reduceMotion.matches) {
-      CL.state.animFrameId = 0;
-      return;
-    }
-    CL.state.animFrameId = requestAnimationFrame(drawIdleCanvas);
-  }
-
-  function startIdle() {
-    if (!CL.state.animFrameId) {
-      CL.state.animFrameId = requestAnimationFrame(drawIdleCanvas);
-    }
-  }
-
-  if (reduceMotion.addEventListener) {
-    reduceMotion.addEventListener("change", startIdle);
-  }
-  new ResizeObserver(() => {
-    if (!els.dropzone.classList.contains("has-image")) {
-      sizeIdleCanvas();
-      drawIdleFrame();
-    }
-  }).observe(els.dropzone);
 
   // ── Shared UI helpers ────────────────────────────────────────────
   function setDownloadEnabled(enabled) {
@@ -188,8 +104,8 @@
   function updateHeaderStats() {
     const items = CL.state.items;
     if (!items.length) {
-      els.headerFormat.textContent = "No image loaded";
-      els.headerSaving.textContent = "Ready";
+      els.headerFormat.textContent = "";
+      els.headerSaving.textContent = "";
       return;
     }
     if (items.length === 1) {
@@ -326,9 +242,9 @@
     els.outputDimensions.textContent = "-";
     els.pixelDelta.textContent = "-";
     els.ssimValue.textContent = "-";
-    els.resultStatus.textContent = "Choose an image to begin.";
-    els.headerFormat.textContent = "No image loaded";
-    els.headerSaving.textContent = "Ready";
+    els.resultStatus.textContent = "";
+    els.headerFormat.textContent = "";
+    els.headerSaving.textContent = "";
     els.compressButton.disabled = true;
     els.resetButton.disabled = true;
 
@@ -337,7 +253,6 @@
     CL.compare.resetZoom();
     CL.compare.setLoupe(false);
     updatePreviewButtons();
-    startIdle();
   }
 
   // ── Controls ─────────────────────────────────────────────────────
@@ -691,7 +606,6 @@
   CL.hooks.onTotals = updateHeaderStats;
   CL.hooks.addHistory = addHistory;
   CL.hooks.onPreviewModeChanged = updatePreviewButtons;
-  CL.hooks.onCompressShown = startIdle;
   CL.hooks.onFilesAdded = (added) => {
     // Respect saved settings; only recommend a codec for users who have
     // never adjusted anything.
@@ -843,62 +757,6 @@
     }
   });
 
-  // ── Theme management ─────────────────────────────────────────────
-  function applyTheme(theme) {
-    if (theme === "dark") {
-      document.documentElement.setAttribute("data-theme", "dark");
-    } else {
-      document.documentElement.removeAttribute("data-theme");
-    }
-    syncThemeColor();
-    try {
-      localStorage.setItem("cl-theme", theme);
-    } catch {
-      /* storage blocked (private mode): the choice lasts for this visit */
-    }
-  }
-
-  // The browser/phone status bar colour follows the in-app theme, not just
-  // the OS setting.
-  function syncThemeColor() {
-    const dark = document.documentElement.getAttribute("data-theme") === "dark";
-    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
-      meta.setAttribute("content", dark ? "#0d1412" : "#f5f8f6");
-    });
-  }
-  syncThemeColor();
-
-  function storedTheme() {
-    try {
-      return localStorage.getItem("cl-theme");
-    } catch {
-      return null;
-    }
-  }
-
-  els.darkToggle.addEventListener("click", () => {
-    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    applyTheme(isDark ? "light" : "dark");
-  });
-
-  // Sync if OS-level preference changes and user has not made an explicit choice.
-  const schemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-  function onSchemeChange(event) {
-    if (storedTheme()) return;
-    if (event.matches) {
-      document.documentElement.setAttribute("data-theme", "dark");
-    } else {
-      document.documentElement.removeAttribute("data-theme");
-    }
-    syncThemeColor();
-  }
-  if (schemeQuery.addEventListener) {
-    schemeQuery.addEventListener("change", onSchemeChange);
-  } else if (schemeQuery.addListener) {
-    // Safari < 14 only exposes the deprecated addListener.
-    schemeQuery.addListener(onSchemeChange);
-  }
-
   // Expose each info tooltip's text to assistive tech (it is otherwise drawn
   // purely with a CSS ::after, so screen readers would announce an empty element).
   document.querySelectorAll(".info-dot[data-tip]").forEach((dot) => {
@@ -931,7 +789,7 @@
     // when the new one takes over, say so instead of silently staying stale.
     const hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (hadController) CL.toast("Compress Lab was updated. Reload the page to get the new version.", 9000);
+      if (hadController) CL.toast("Media Toolbox was updated. Reload the page to get the new version.", 9000);
     });
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("./sw.js").catch(() => {

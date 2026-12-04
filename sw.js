@@ -1,7 +1,7 @@
 // Cache-first app-shell service worker. Only ever registered when the app is
 // served over http(s); the file:// double-click flow never touches this.
 // Bump the version whenever any shell asset changes so clients update.
-const CACHE = "compress-lab-v14";
+const CACHE = "media-toolbox-v31";
 
 const ASSETS = [
   "./",
@@ -19,6 +19,20 @@ const ASSETS = [
   "./js/meta.js",
   "./js/pdf.js",
   "./js/toolkit.js",
+  "./js/lazy.js",
+  "./js/mp4.js",
+  "./js/fx.js",
+  "./js/fx-looks.js",
+  "./js/fx-retro.js",
+  "./js/fx-lines.js",
+  "./js/fx-glitch.js",
+  "./js/person.js",
+  "./js/depth.js",
+  "./js/cutout.js",
+  "./js/tools/effects.js",
+  "./js/tools/dots.js",
+  "./js/tools/timelapse.js",
+  "./js/finder.js",
   "./js/tools/pdf.js",
   "./js/tools/split.js",
   "./js/editor.js",
@@ -28,6 +42,7 @@ const ASSETS = [
   "./js/tools/stitch.js",
   "./js/tools/collage.js",
   "./js/gif.js",
+  "./js/webp.js",
   "./js/tools/gif.js",
   "./js/tools/frame.js",
   "./js/tools/resize.js",
@@ -70,6 +85,13 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || !request.url.startsWith(self.location.origin)) {
     return;
   }
+  // Only the app's own files are cached. Anything else on this address (such
+  // as photos passed in the link) always comes from the network.
+  const scope = new URL(self.registration.scope).pathname;
+  const path = new URL(request.url).pathname;
+  if (!path.startsWith(scope)) return;
+  const own = path.slice(scope.length);
+  if (own !== "" && !/^(index\.html|styles\.css|manifest\.webmanifest|js\/|icons\/)/.test(own)) return;
   // Ignore the #hash (tool routes) and any ?query when matching the shell.
   event.respondWith(
     caches.match(request, { ignoreSearch: true }).then(

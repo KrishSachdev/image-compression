@@ -112,6 +112,7 @@
       return;
     }
 
+    CL.toolkit?.noteBatch?.(files);
     const added = [];
     let gifWarned = false;
     let sizeWarned = false;
@@ -286,7 +287,7 @@
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = "compress-lab.zip";
+      link.download = "media-toolbox.zip";
       document.body.appendChild(link);
       link.click();
       link.remove();

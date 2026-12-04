@@ -1,6 +1,7 @@
-// GIF maker: turn several photos into one animated GIF. Reorder frames, set
-// each one's delay (or apply one delay to all), choose loop on/off and an
-// output width. Encoding is our own GIF89a writer in js/gif.js.
+// GIF maker: turn several photos into one animated GIF or animated WebP.
+// Reorder frames, set each one's delay (or apply one delay to all), choose
+// loop on/off and an output width. Encoding is our own GIF89a writer in
+// js/gif.js, or our animated WebP writer in js/webp.js (full colour, smaller).
 (function (CL) {
   "use strict";
 
@@ -35,6 +36,13 @@
     const controls = view.querySelector('[data-slot="controls"]');
     const clearButton = view.querySelector('[data-act="clear"]');
 
+    const webpOk = CL.state.supported.webp !== false;
+    const kind = T.segmented("gif-kind", [
+      { value: "gif", label: "GIF", title: "Plays everywhere. 256 colours per frame" },
+      ...(webpOk ? [{ value: "webp", label: "WebP", title: "Full colour and smaller. Plays in browsers, WhatsApp and most apps" }] : []),
+    ], "gif", "File type");
+    const kindField = T.el('<div class="field"><div class="field-label"><strong>File type</strong><small>WebP: full colour, smaller file</small></div></div>');
+    kindField.appendChild(kind);
     const widthField = T.el(`
       <label class="field">
         <span class="field-label"><strong>Output width</strong><small>Height follows the first photo's shape</small></span>
@@ -69,7 +77,7 @@
       onShare: () => output().then((e) => e && T.share([e], e.name)),
     });
 
-    controls.append(widthField, quick, loopField, delayAllField, applyAllButton, summary, actions);
+    controls.append(kindField, widthField, quick, loopField, delayAllField, applyAllButton, summary, actions);
 
     const list = T.imageList({
       label: "GIF frames, in order",
@@ -104,12 +112,14 @@
       stage.appendChild(count ? list.el : drop);
       hint.hidden = count < 2;
       clearButton.disabled = !count;
+      const label = kind.value() === "webp" ? "WebP" : "GIF";
       actions.setEnabled(count >= 2, { shareable: T.canShare([{ blob: new Blob([], { type: "image/gif" }), name: "a.gif" }]) });
+      actions.setLabel(`Download ${label}`);
       summary.textContent =
         count >= 2
-          ? `${count} frames · ${widthInput.value} px wide · ${loopInput.checked ? "loops forever" : "plays once"}.`
+          ? `${count} frames · ${widthInput.value} px wide · ${loopInput.checked ? "loops forever" : "plays once"} · animated ${label}.`
           : count === 1
-            ? "Add at least one more photo to make a GIF."
+            ? `Add at least one more photo to make a ${label}.`
             : "";
     }
 
@@ -131,6 +141,7 @@
     });
     widthInput.addEventListener("change", refresh);
     loopInput.addEventListener("change", refresh);
+    kind.addEventListener("change", refresh);
     delayAllInput.addEventListener("input", () => {
       delayAllField.querySelector("output").textContent = `${delayAllInput.value} ms`;
     });
@@ -166,10 +177,15 @@
         const dw = item.width * scale;
         const dh = item.height * scale;
         ctx.drawImage(item.image, (outW - dw) / 2, (outH - dh) / 2, dw, dh);
-        const rgba = ctx.getImageData(0, 0, outW, outH).data;
-        return { rgba, delayCs: Math.max(2, Math.round((item.delay || 500) / 10)) };
+        const delay = item.delay || 500;
+        return { canvas, delayMs: delay, delayCs: Math.max(2, Math.round(delay / 10)) };
       });
       try {
+        if (kind.value() === "webp") {
+          const blob = await CL.webp.encode({ width: outW, height: outH, frames, loop: loopInput.checked });
+          return { blob, name: "animation.webp" };
+        }
+        for (const f of frames) f.rgba = f.canvas.getContext("2d").getImageData(0, 0, outW, outH).data;
         const blob = CL.gif.encode({ width: outW, height: outH, frames, loop: loopInput.checked });
         return { blob, name: "animation.gif" };
       } catch (error) {
@@ -179,14 +195,14 @@
     }
 
     refresh();
-    return { addFiles, onShow: refresh, output };
+    return { addFiles, onShow: refresh, output, setKind: (value) => { kind.set(value); refresh(); } };
   }
 
   T.register({
     id: "gif",
     name: "GIF maker",
     short: "GIF",
-    blurb: "Turn several photos into an animated GIF. Reorder frames, set each one's delay, loop it or not.",
+    blurb: "Turn several photos into an animated GIF or WebP. Reorder frames, set each one's delay, loop it or not.",
     tags: ["Multiple images", "Animation"],
     group: "combine",
     icon: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M7 6V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1"/><path d="M7 12h1.5M12 12h1.5M17 12h.01"/>',
